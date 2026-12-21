@@ -12,6 +12,23 @@ struct Job {
 }
 #[derive(Clone, Default)]
 pub struct Jobs { inner: Arc<Mutex<HashMap<String, Arc<Job>>>> }
+fn count_dsr_queries(chunk: &[u8], matched: &mut usize) -> usize {
+    // 响应 Windows ConPTY / 终端程序发出的光标位置查询 (ESC[6n)，避免前台命令死锁至超时。
+    const DSR: &[u8] = b"\x1b[6n";
+    let mut count = 0;
+    for &b in chunk {
+        if b == DSR[*matched] {
+            *matched += 1;
+            if *matched == DSR.len() {
+                count += 1;
+                *matched = 0;
+            }
+        } else {
+            *matched = usize::from(b == DSR[0]);
+        }
+    }
+    count
+}
 fn executable(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|p| p.join(name)).find(|p| p.is_file()))
 }
@@ -39,8 +56,18 @@ impl Jobs {
         let reading = job.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
+            let mut dsr_matched = 0usize;
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 { break; }
+                let replies = count_dsr_queries(&buf[..n], &mut dsr_matched);
+                if replies > 0 {
+                    if let Ok(mut input) = reading.input.lock() {
+                        for _ in 0..replies {
+                            let _ = input.write_all(b"\x1b[1;1R");
+                        }
+                        let _ = input.flush();
+                    }
+                }
                 let mut out = reading.output.lock().unwrap(); out.bytes.extend_from_slice(&buf[..n]);
                 if out.bytes.len() > 1_000_000 {
                     let count = out.bytes.len() - 500_000; out.bytes.drain(..count); out.skipped += count;
@@ -168,5 +195,23 @@ mod tests {
         let output=jobs.wait(&id,CancellationToken::new()).await.unwrap();
         assert_eq!(output["done"],true);
         assert!(output["output"].as_str().unwrap().contains("hello"));
+    }
+
+    #[test]
+    fn dsr_query_detection_handles_chunk_boundaries() {
+        let mut matched = 0;
+        assert_eq!(count_dsr_queries(b"abc\x1b[6nxyz", &mut matched), 1);
+        assert_eq!(count_dsr_queries(b"split\x1b[", &mut matched), 0);
+        assert_eq!(count_dsr_queries(b"6n\x1b\x1b[6n\x1b[6m", &mut matched), 2);
+    }
+
+    #[tokio::test]
+    async fn foreground_echo_finishes_promptly() {
+        let jobs = Jobs::default();
+        let id = jobs.start("echo ling-ok", &std::env::temp_dir(), 15).unwrap();
+        let output = jobs.wait(&id, CancellationToken::new()).await.unwrap();
+        assert_eq!(output["done"], true);
+        assert_eq!(output["timed_out"], false);
+        assert!(output["output"].as_str().unwrap().contains("ling-ok"));
     }
 }
