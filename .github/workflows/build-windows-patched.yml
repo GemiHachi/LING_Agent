@@ -1,0 +1,34 @@
+name: Build Patched Windows LING
+
+on:
+  push:
+    branches:
+      - build/windows-patched
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Run ling-tools tests (verify ConPTY ESC[6n] fix)
+        run: cargo test -p ling-tools -- --nocapture
+
+      - name: Build ling.exe (release)
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release -p ling-cli --target x86_64-pc-windows-msvc
+
+      - name: Upload ling.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ling-windows-x86_64-patched
+          path: target/x86_64-pc-windows-msvc/release/ling.exe
+          retention-days: 7
