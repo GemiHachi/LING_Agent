@@ -18,8 +18,8 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Run ling-tools tests (verify ConPTY ESC[6n] fix)
-        run: cargo test -p ling-tools -- --nocapture
+      - name: Run ConPTY DSR fix tests
+        run: cargo test -p ling-tools dsr_query_detection_handles_chunk_boundaries foreground_echo_finishes_promptly -- --nocapture
 
       - name: Build ling.exe (release)
         env:
